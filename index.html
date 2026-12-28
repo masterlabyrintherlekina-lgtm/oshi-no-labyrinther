@@ -652,7 +652,7 @@
       </div>
       <div id="codeStatus" style="font-size:12px; color:#64748B;"></div>
     </div>
-    <button class="primary" style="width:100%;" onclick="handleSignup()">가입하기</button>
+    <button class="primary" style="width:100%;" id="signupBtn" onclick="handleSignup()">가입하기</button>
   </div>
 </div>
 
@@ -955,7 +955,12 @@
     updateAuthUI();
     if (useFirebase) {
       document.getElementById('dbStatusBadge').innerText = dbStatusText();
-      await ensureMasterFirebase();
+      try {
+        await ensureMasterFirebase();
+      } catch (e) {
+        console.error('Firebase 접근 실패:', e);
+        document.getElementById('dbStatusBadge').innerText = '서버 오류: ' + firebaseErrorText(e);
+      }
       subscribeFirebase();
     } else {
       document.getElementById('dbStatusBadge').innerText = dbStatusText();
@@ -1204,6 +1209,26 @@
     if (st) st.innerHTML = '';
   }
 
+  // Firestore는 서버에 연결되지 않으면 오류 없이 계속 기다리므로 제한 시간을 둔다.
+  function withTimeout(promise, ms) {
+    let timer;
+    const limit = new Promise((_, reject) => {
+      timer = setTimeout(() => reject({ code: 'timeout', message: '서버 응답 없음' }), ms);
+    });
+    return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+  }
+
+  function firebaseErrorText(e) {
+    const code = (e && e.code) || '';
+    const messages = {
+      'permission-denied': 'Firestore 보안 규칙이 저장을 거부했습니다.',
+      'resource-exhausted': 'Firebase 사용량 한도를 초과했습니다.',
+      'unavailable': '서버에 연결할 수 없습니다.',
+      'timeout': '서버 응답이 없습니다. 잠시 후 로그인이 되는지 먼저 확인해 주세요.'
+    };
+    return (messages[code] || (e && e.message) || '알 수 없는 오류') + (code ? ` (${code})` : '');
+  }
+
   async function handleSignup() {
     const id = document.getElementById('regId').value.trim();
     const pw = document.getElementById('regPw').value.trim();
@@ -1217,7 +1242,7 @@
       alert('아이디는 영문 및 숫자 12~15자여야 합니다.');
       return;
     }
-    if (!/^(?=.*[A-Za-z])(?=.*\d)(?=.*[@$!%*#?&])[A-Za-z\d@$!%*#?&]{10,}$/.test(pw)) {
+    if (!/^(?=.*[A-Za-z])(?=.*\d)(?=.*[^A-Za-z\d\s])[\x21-\x7E]{10,}$/.test(pw)) {
       alert('비밀번호는 영문, 숫자, 특수문자를 모두 포함해 10자 이상이어야 합니다.');
       return;
     }
@@ -1246,11 +1271,23 @@
     }
 
     const newUser = { id, pw, nickname, email, isMaster: false, isSubMaster: false };
-    if (useFirebase) {
-      await db.collection('users').doc(id).set(newUser);
-    } else {
-      allUsers.push(newUser);
-      syncLocal();
+    const btn = document.getElementById('signupBtn');
+    btn.disabled = true;
+    btn.innerText = '가입 처리 중...';
+    try {
+      if (useFirebase) {
+        await withTimeout(db.collection('users').doc(id).set(newUser), 15000);
+      } else {
+        allUsers.push(newUser);
+        syncLocal();
+      }
+    } catch (e) {
+      console.error('회원가입 저장 실패:', e);
+      alert('회원가입에 실패했습니다.\n' + firebaseErrorText(e));
+      return;
+    } finally {
+      btn.disabled = false;
+      btn.innerText = '가입하기';
     }
     alert('회원가입이 완료되었습니다. 로그인해 주세요.');
     closeModal('signupModal');
